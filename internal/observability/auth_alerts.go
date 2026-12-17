@@ -3,7 +3,6 @@ package observability
 import (
 	"sync"
 	"time"
-	"uuid"
 
 	"github.com/bootdotdev/learn-web-security/internal/logging"
 )
@@ -37,7 +36,7 @@ func NewAuthAlertThreshold(signal string, threshold int, window time.Duration, l
 	}
 }
 
-func (threshold *AuthAlertThreshold) Record(requestID uuid.UUID, sourceIP string, userID any) {
+func (threshold *AuthAlertThreshold) Record(requestID, sourceIP string, userID any) {
 	now := threshold.now()
 	threshold.mutex.Lock()
 	if !now.Before(threshold.nextSweepAt) {
@@ -59,7 +58,7 @@ func (threshold *AuthAlertThreshold) Record(requestID uuid.UUID, sourceIP string
 
 	if shouldAlert {
 		_ = threshold.logger.Event("security_alert", map[string]any{
-			"requestId":     requestID.String(),
+			"requestId":     requestID,
 			"outcome":       "threshold_crossed",
 			"signal":        threshold.signal,
 			"severity":      "warning",

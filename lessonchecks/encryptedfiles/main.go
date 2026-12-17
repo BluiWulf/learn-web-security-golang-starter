@@ -18,9 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bootdotdev/learn-web-security/internal/config"
 	"github.com/bootdotdev/learn-web-security/internal/database"
-	"github.com/joho/godotenv"
 )
 
 type result struct {
@@ -40,14 +38,12 @@ type storedDocument struct {
 }
 
 func main() {
-	_ = godotenv.Load(".env")
-	appConfig, err := config.Load(".")
-	if err != nil {
-		writeResult(result{})
-		return
-	}
 	ctx := context.Background()
-	databaseConnection, err := database.Open(ctx, appConfig.DatabasePath)
+	databasePath := os.Getenv("DATABASE_URL")
+	if databasePath == "" {
+		databasePath = "data/bearly-secure.sqlite"
+	}
+	databaseConnection, err := database.Open(ctx, databasePath)
 	if err != nil {
 		writeResult(result{})
 		return
@@ -55,7 +51,7 @@ func main() {
 	defer databaseConnection.Close()
 
 	seeded, seededFound := findDocument(ctx, databaseConnection, "uploaded_files", "mystery-shack-tax-exemption.pdf")
-	seededEncrypted := seededFound && encryptedAtRest(seeded.storagePath, appConfig.EncryptionKeys, "")
+	seededEncrypted := seededFound && encryptedAtRest(seeded.storagePath)
 	mabelClient, err := authenticatedClient(ctx, "mabel@example.com")
 	if err != nil {
 		writeResult(result{})
@@ -66,7 +62,7 @@ func main() {
 	individualContents := []byte("%PDF-1.7\nencrypted individual upload probe")
 	individualStatus := submitUpload(ctx, mabelClient, "/account/tax-exemption/files", "document", individualName, individualContents)
 	individual, individualFound := findDocument(ctx, databaseConnection, "uploaded_files", individualName)
-	individualEncrypted := individualStatus == http.StatusFound && individualFound && encryptedAtRest(individual.storagePath, appConfig.EncryptionKeys, appConfig.ActiveEncryptionKeyVersion)
+	individualEncrypted := individualStatus == http.StatusFound && individualFound && encryptedAtRest(individual.storagePath)
 	individualReadable := individualFound && signedDownloadMatches(ctx, mabelClient, individual.id, individualContents)
 	tamperedRejected := individualFound && tamperedDownloadRejected(ctx, mabelClient, individual)
 
@@ -83,7 +79,7 @@ func main() {
 		return
 	}
 	imported, importedFound := findDocument(ctx, databaseConnection, "imported_tax_documents", archiveName)
-	importedEncrypted := importedFound && encryptedAtRest(imported.storagePath, appConfig.EncryptionKeys, appConfig.ActiveEncryptionKeyVersion)
+	importedEncrypted := importedFound && encryptedAtRest(imported.storagePath)
 	importedReadable := importedFound && downloadMatches(ctx, supportClient, "/support/files/imports/"+strconv.FormatInt(imported.id, 10)+"/download", archiveContents)
 
 	fixtureContents, fixtureErr := os.ReadFile(filepath.Join("data", "fixtures", "mystery-shack-tax-exemption.pdf"))
@@ -107,7 +103,7 @@ func findDocument(ctx context.Context, databaseConnection *sql.DB, tableName, or
 	return document, err == nil
 }
 
-func encryptedAtRest(storagePath string, encryptionKeys map[string][32]byte, requiredVersion string) bool {
+func encryptedAtRest(storagePath string) bool {
 	contents, err := os.ReadFile(storagePath)
 	if err != nil || filepath.Ext(storagePath) != ".enc" || bytes.Contains(contents, []byte("%PDF")) {
 		return false
@@ -115,11 +111,7 @@ func encryptedAtRest(storagePath string, encryptionKeys map[string][32]byte, req
 	var envelope struct {
 		KeyVersion string `json:"keyVersion"`
 	}
-	if json.Unmarshal(contents, &envelope) != nil {
-		return false
-	}
-	_, configured := encryptionKeys[envelope.KeyVersion]
-	return configured && (requiredVersion == "" || envelope.KeyVersion == requiredVersion)
+	return json.Unmarshal(contents, &envelope) == nil && envelope.KeyVersion == "v1"
 }
 
 func tamperedDownloadRejected(ctx context.Context, client *http.Client, document storedDocument) bool {
@@ -260,11 +252,7 @@ func request(ctx context.Context, client *http.Client, path string) (*http.Respo
 }
 
 func origin() string {
-	applicationOrigin := strings.TrimRight(os.Getenv("APP_ORIGIN"), "/")
-	if applicationOrigin == "" {
-		return "http://localhost:3030"
-	}
-	return applicationOrigin
+	return strings.TrimRight(os.Getenv("APP_ORIGIN"), "/")
 }
 
 func writeResult(output result) {

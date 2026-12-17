@@ -10,6 +10,7 @@ import (
 
 	"github.com/bootdotdev/learn-web-security/internal/accounts"
 	"github.com/bootdotdev/learn-web-security/internal/auth/mfa"
+	"github.com/bootdotdev/learn-web-security/internal/auth/passwords"
 	"github.com/bootdotdev/learn-web-security/internal/auth/sessions"
 	"github.com/bootdotdev/learn-web-security/internal/httpx"
 	"github.com/bootdotdev/learn-web-security/internal/logging"
@@ -63,7 +64,15 @@ func (handler *Handler) Page(responseWriter http.ResponseWriter, request *http.R
 	}
 	if err := handler.renderPage(responseWriter, http.StatusOK, current, ""); err != nil {
 		handler.internalError(responseWriter, request, err)
+		return
 	}
+	handler.logger.Event(
+		"account_accessed",
+		map[string]any{
+			"userId":		current.Session.UserID,
+			"email":		current.User.Email,
+			"expiresAt":	current.Session.ExpiresAt,
+	})
 }
 
 func (handler *Handler) UpdateEmail(responseWriter http.ResponseWriter, request *http.Request) {
@@ -76,6 +85,11 @@ func (handler *Handler) UpdateEmail(responseWriter http.ResponseWriter, request 
 		handler.errorPage(responseWriter, http.StatusBadRequest, "Invalid Request", "The submitted form is invalid.")
 		return
 	}
+	pwd, pwdErr := httpx.FormValue(request, "currentPassword")
+	if pwdErr != nil {
+		handler.errorPage(responseWriter, http.StatusBadRequest, "Invalid Request", "The submitted form is invalid.")
+		return
+	}
 	email = accounts.NormalizeEmail(email)
 	if email == "" {
 		if err := handler.renderPage(responseWriter, http.StatusBadRequest, current, "Email is required."); err != nil {
@@ -83,9 +97,21 @@ func (handler *Handler) UpdateEmail(responseWriter http.ResponseWriter, request 
 		}
 		return
 	}
+	if pwd == "" {
+		if err := handler.renderPage(responseWriter, http.StatusForbidden, current, "Re-enter current password."); err != nil {
+			handler.internalError(responseWriter, request, err)
+		}
+		return
+	}
 	existingUser, found, err := handler.accountStore.FindUserByEmail(request.Context(), email)
 	if err != nil {
 		handler.internalError(responseWriter, request, err)
+		return
+	}
+	if found && !passwords.Verify(pwd, existingUser.PasswordHash) {
+		if err := handler.renderPage(responseWriter, http.StatusForbidden, current, "Re-enter current password."); err != nil {
+			handler.internalError(responseWriter, request, err)
+		}
 		return
 	}
 	if found && existingUser.ID != current.User.ID {

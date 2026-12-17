@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"time"
-	"uuid"
 
 	"github.com/bootdotdev/learn-web-security/internal/accounts"
 	"github.com/bootdotdev/learn-web-security/internal/auth/mfa"
@@ -98,7 +97,7 @@ func (handler *Handler) BeginLogin(responseWriter http.ResponseWriter, request *
 		handler.internalError(responseWriter, request, err)
 		return
 	}
-	httpx.RespondWithJSON(responseWriter, http.StatusOK, map[string]any{"challengeId": challenge.ID.String(), "publicKey": options.Response})
+	httpx.RespondWithJSON(responseWriter, http.StatusOK, map[string]any{"challengeId": challenge.ID, "publicKey": options.Response})
 }
 
 func (handler *Handler) CompleteLogin(responseWriter http.ResponseWriter, request *http.Request) {
@@ -171,8 +170,7 @@ func (handler *Handler) CompleteLogin(responseWriter http.ResponseWriter, reques
 	}
 	sessionData := challenge.SessionData
 	sessionData.UserID = user.WebAuthnID()
-	var credential *webauthn.Credential
-	err = errors.New("passkey assertion validation is not implemented")
+	credential, err := handler.webauthn.ValidateLogin(user, sessionData, parsedResponse)
 	if err != nil {
 		_ = handler.logger.Event("passkey_login_failed", map[string]any{"credentialId": credentialID, "error": err.Error()})
 		if renderErr := handler.renderLogin(responseWriter, http.StatusUnauthorized, "Passkey verification failed.", returnTo); renderErr != nil {
@@ -254,7 +252,7 @@ func (handler *Handler) BeginRegistration(responseWriter http.ResponseWriter, re
 		handler.internalError(responseWriter, request, err)
 		return
 	}
-	httpx.RespondWithJSON(responseWriter, http.StatusOK, map[string]any{"challengeId": challenge.ID.String(), "publicKey": options.Response})
+	httpx.RespondWithJSON(responseWriter, http.StatusOK, map[string]any{"challengeId": challenge.ID, "publicKey": options.Response})
 }
 
 func (handler *Handler) CompleteRegistration(responseWriter http.ResponseWriter, request *http.Request) {
@@ -335,23 +333,19 @@ func (handler *Handler) DeleteCredential(responseWriter http.ResponseWriter, req
 	http.Redirect(responseWriter, request, "/account/passkey", http.StatusFound)
 }
 
-func (handler *Handler) passkeyResponse(responseWriter http.ResponseWriter, request *http.Request, hasReturnTo bool) (uuid.UUID, string, map[string]json.RawMessage, error) {
+func (handler *Handler) passkeyResponse(responseWriter http.ResponseWriter, request *http.Request, hasReturnTo bool) (string, string, map[string]json.RawMessage, error) {
 	request.Body = http.MaxBytesReader(responseWriter, request.Body, handler.maximumRequestBytes)
 	body, err := io.ReadAll(request.Body)
 	if err != nil {
-		return uuid.Nil(), "/", nil, fmt.Errorf("read passkey response: %w", err)
+		return "", "/", nil, fmt.Errorf("read passkey response: %w", err)
 	}
 	var responseFields map[string]json.RawMessage
 	if err := json.Unmarshal(body, &responseFields); err != nil || responseFields == nil {
-		return uuid.Nil(), "/", nil, errors.New("passkey response must be a JSON object")
+		return "", "/", nil, errors.New("passkey response must be a JSON object")
 	}
-	challengeIDValue, err := stringField(responseFields, "challengeId")
-	if err != nil || challengeIDValue == "" {
-		return uuid.Nil(), "/", nil, errors.New("passkey challenge ID is required")
-	}
-	challengeID, err := uuid.Parse(challengeIDValue)
-	if err != nil {
-		return uuid.Nil(), "/", nil, errors.New("passkey challenge ID must be a UUID")
+	challengeID, err := stringField(responseFields, "challengeId")
+	if err != nil || challengeID == "" {
+		return "", "/", nil, errors.New("passkey challenge ID is required")
 	}
 	delete(responseFields, "challengeId")
 	returnTo := "/"
@@ -359,7 +353,7 @@ func (handler *Handler) passkeyResponse(responseWriter http.ResponseWriter, requ
 		if _, found := responseFields["returnTo"]; found {
 			returnToValue, err := stringField(responseFields, "returnTo")
 			if err != nil {
-				return uuid.Nil(), "/", nil, err
+				return "", "/", nil, err
 			}
 			returnTo = unsafeReturnTo(returnToValue)
 		}
@@ -367,7 +361,7 @@ func (handler *Handler) passkeyResponse(responseWriter http.ResponseWriter, requ
 	}
 	encodedResponse, err := json.Marshal(responseFields)
 	if err != nil {
-		return uuid.Nil(), "/", nil, fmt.Errorf("encode passkey response: %w", err)
+		return "", "/", nil, fmt.Errorf("encode passkey response: %w", err)
 	}
 	request.Body = io.NopCloser(bytes.NewReader(encodedResponse))
 	request.ContentLength = int64(len(encodedResponse))
